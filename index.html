@@ -641,7 +641,7 @@
   // ---------- disegno ----------
   function frame(now) { requestAnimationFrame(frame); try { draw(now); } catch (err) { console.error(err); } }
   function draw(now) {
-    if (!scene) return;
+    if (!scene || !scene.width || !scene.height) return;
     const g = ctx;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.drawImage(scene, 0, 0);
@@ -1583,6 +1583,7 @@
       '<button data-a="m-cammino">un giorno alla volta</button><button data-a="m-pensiero">pensiero di oggi</button>' +
       (sera ? '' : '<button data-a="m-mattino">solo per oggi</button><button data-a="m-sera">la sera</button>') +
       '<div class="sec">la radura</div>' +
+      `<button data-a="m-musica">musica: ${MUS_LBL[musLevel]}</button>` +
       `<button data-a="m-suoni">suoni: ${soundOn ? 'sì' : 'no'}</button>` +
       '</div>');
   }
@@ -1624,6 +1625,12 @@
           '<div class="opts"><button data-a="close">grazie</button></div>');
         return true;
       case 'm-suoni': document.getElementById('bSuoni').click(); menu(); return true;
+      case 'm-musica':
+        setMusic((musLevel + 1) % 3);
+        if (musLevel && !soundOn) document.getElementById('bSuoni').click();
+        menu();
+        toast(['La musica tace. Restano i suoni della radura.', 'Musica piano.', 'Musica presente.'][musLevel], 2500);
+        return true;
     }
     return false;
   }
@@ -1642,9 +1649,121 @@
     const t = ac.currentTime;
     ex.rain.gain.setTargetAtTime(rainK * .07, t, .8);
     ex.water.gain.setTargetAtTime(sil ? .06 : 0, t, 1.2);
-    ex.breath.gain.setTargetAtTime(br ? .008 + .02 * breathK(performance.now()) : 0, t, .25);
+    ex.breath.gain.setTargetAtTime(br && !musLevel ? .008 + .02 * breathK(performance.now()) : 0, t, .25);
     if (fireLit() && Math.random() < .4) crackle();
   }, 200);
+
+  // =====================================================================
+  //  LA MUSICA DELLA RADURA: nasce qui, non si ripete mai uguale.
+  //  Accordi lenti e qualche campanella lontana, che seguono la luce,
+  //  la stagione e il tempo. Nel silenzio tace, nel respiro respira.
+  // =====================================================================
+  const MUS_LBL = ['spenta', 'piano', 'presente'];
+  let musLevel = store('musica') ?? 1;
+  let mus = null;
+  const D3 = 146.83, hz = s => D3 * Math.pow(2, s / 12);
+  // accordi in semitoni da re3, per tre momenti della giornata
+  const CHORDS = {
+    giorno: [[0, 7, 14, 16], [5, 9, 12, 16], [-3, 4, 7, 12], [-5, 2, 7, 14], [0, 4, 9, 14], [-7, 0, 4, 11]],
+    sera: [[0, 7, 12, 17], [-2, 5, 10, 14], [0, 5, 7, 12], [-5, 2, 9, 12], [3, 7, 10, 15]],
+    notte: [[0, 7, 12, 15], [-4, 5, 9, 12], [5, 8, 12, 15], [-2, 5, 10, 13], [0, 3, 7, 14]]
+  };
+  const SCALE = { giorno: [0, 2, 4, 7, 9], sera: [0, 2, 5, 7, 10], notte: [0, 3, 5, 7, 10] };
+  function moment() {
+    if (light.lum < .5) return 'notte';
+    const h = hourNow(), { sr, ss } = sunTimes(today());
+    return h > ss - 1.3 || h < sr + .7 ? 'sera' : 'giorno';
+  }
+  function reverbBuffer(sec) {
+    const len = ac.sampleRate * sec, b = ac.createBuffer(2, len, ac.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = b.getChannelData(c);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
+    }
+    return b;
+  }
+  function startMusic() {
+    if (mus || !ac) return;
+    const bus = ac.createGain(); bus.gain.value = 0; bus.connect(master);
+    const rev = ac.createConvolver(); rev.buffer = reverbBuffer(5.5);
+    const wet = ac.createGain(); wet.gain.value = .55; rev.connect(wet).connect(bus);
+    const pad = ac.createGain(); pad.gain.value = 1;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; lp.Q.value = .4;
+    pad.connect(lp); lp.connect(bus); lp.connect(rev);
+    mus = { bus, rev, pad, lp, voices: [], next: ac.currentTime + 1, nextChime: ac.currentTime + 6, last: -1, mom: moment() };
+  }
+  function setMusic(level) {
+    musLevel = level; store('musica', level);
+    if (level && ac) startMusic();
+  }
+  // un accordo: ogni nota è fatta di due voci appena stonate, entra piano ed esce piano
+  function playChord(t, dur) {
+    const list = CHORDS[mus.mom];
+    let i; do { i = Math.random() * list.length | 0; } while (i === mus.last && list.length > 1);
+    mus.last = i;
+    const low = mus.mom === 'notte' ? -12 : 0;
+    list[i].forEach((s, k) => {
+      const f = hz(s + (k === 0 ? low : 0)), g = ac.createGain();
+      const lvl = (k === 0 ? .05 : .032) * (mus.mom === 'notte' ? .85 : 1);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(lvl, t + 4 + k * .8);
+      g.gain.setValueAtTime(lvl, t + dur);
+      g.gain.linearRampToValueAtTime(0, t + dur + 7);
+      [['sine', -4], ['triangle', 5]].forEach(([type, cents]) => {
+        const o = ac.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = cents;
+        const og = ac.createGain(); og.gain.value = type === 'sine' ? 1 : .35;
+        o.connect(og).connect(g); o.start(t); o.stop(t + dur + 7.2);
+      });
+      let node = g;
+      if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = (k / 3 - .5) * .7; g.connect(p); node = p; }
+      node.connect(mus.pad);
+    });
+  }
+  // una campanella lontana, come una goccia di luce
+  function chime(t) {
+    const sc = SCALE[mus.mom], oct = mus.mom === 'notte' ? 12 : Math.random() < .3 ? 24 : 12;
+    const s = sc[Math.random() * sc.length | 0] + oct, f = hz(s);
+    const g = ac.createGain(), v = (mus.mom === 'notte' ? .018 : .026) * (.6 + Math.random() * .4);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + .015);
+    g.gain.exponentialRampToValueAtTime(.0001, t + 4.5);
+    [[1, 1], [2.0, .18], [3.01, .06]].forEach(([m, a]) => {
+      const o = ac.createOscillator(); o.frequency.value = f * m;
+      const og = ac.createGain(); og.gain.value = a;
+      o.connect(og).connect(g); o.start(t); o.stop(t + 4.6);
+    });
+    let node = g;
+    if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = Math.random() * 1.4 - .7; g.connect(p); node = p; }
+    node.connect(mus.rev);
+    const dry = ac.createGain(); dry.gain.value = .35; node.connect(dry).connect(mus.bus);
+  }
+  setInterval(() => {
+    if (!ac || !entered) return;
+    if (musLevel && !mus) startMusic();
+    if (!mus) return;
+    const t = ac.currentTime;
+    // volume: spenta, piano, presente; tace nel silenzio sul pontile
+    const target = sil ? 0 : [0, .55, 1][musLevel] * (1 - rainK * .3);
+    mus.bus.gain.setTargetAtTime(target, t, sil ? 2.5 : 1.5);
+    if (!musLevel || sil) return;
+    mus.mom = moment();
+    // la luce apre o chiude il suono; la pioggia lo vela; nel respiro il suono si apre all'inspiro
+    const base = { giorno: 1500, sera: 1000, notte: 620 }[mus.mom] * (1 - rainK * .35);
+    const k = br ? breathK(performance.now()) : .5;
+    mus.lp.frequency.setTargetAtTime(base * (br ? .6 + k * .9 : 1), t, br ? .3 : 3);
+    mus.pad.gain.setTargetAtTime(br ? .55 + k * .9 : 1, t, br ? .3 : 2);
+    if (mus.next < t) mus.next = t + .2;          // dopo il silenzio o una pausa riparte piano
+    if (t > mus.next - .5) {
+      const dur = { giorno: 13, sera: 16, notte: 20 }[mus.mom] + Math.random() * 6;
+      playChord(mus.next, dur);
+      mus.next += dur + 2;
+    }
+    if (!br && t > mus.nextChime) {
+      chime(t + .05);
+      if (Math.random() < .25) chime(t + .5 + Math.random() * .6);
+      const gap = { giorno: [3, 7], sera: [5, 9], notte: [8, 16] }[mus.mom];
+      mus.nextChime = t + (gap[0] + Math.random() * gap[1]) * (SEASON === 'inverno' ? 1.4 : 1) * (1 + rainK);
+    }
+  }, 250);
 
   window.addEventListener('resize', resize);
   resize();
