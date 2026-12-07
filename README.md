@@ -2,7 +2,9 @@
 
 Una radura sul lago dove posare il proprio peso: *posa il tuo peso · affidati · solo per oggi*.
 
-Basta aprire `index.html` in un browser: è un unico file, senza installazioni e senza connessione.
+Online: **https://la-radura.vercel.app**
+
+Oppure basta aprire `index.html` in un browser: è un unico file, senza installazioni e senza connessione.
 
 ## Cosa c'è
 
